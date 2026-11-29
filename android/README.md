@@ -1,16 +1,30 @@
-# apotek_santosa_farma_pos
+# Aplikasi Android Kasir POS — Apotek Santosa Farma
 
-A new Flutter project.
+Aplikasi Flutter POS & manajemen apotek untuk **Kasir Toko** (`admin_kasir`) dan **Super Admin** (`super_admin`), terhubung realtime ke **Supabase Cloud** dan **Midtrans Core API** (QRIS dinamis).
 
-## Getting Started
+> Untuk daftar fitur lengkap, skema database, dan arsitektur menyeluruh, lihat [`../README.md`](../README.md) dan [`../DOCUMENTATION.md`](../DOCUMENTATION.md).
 
-This project is a starting point for a Flutter application.
+## Persiapan & Menjalankan
 
-A few resources to get you started if this is your first Flutter project:
+1. **Siapkan file `.env` dari template:**
+   ```bash
+   cp .env.example .env
+   ```
+   Isi `SUPABASE_URL`, `SUPABASE_ANON_KEY`, dan `SUPABASE_PRODUCTS_BUCKET=products`. File `.env` otomatis di-ignore oleh Git.
 
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
+2. **Install dependensi & jalankan:**
+   ```bash
+   flutter pub get
+   flutter run --dart-define-from-file=.env
+   ```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+3. **Build APK rilis (Production):**
+   ```bash
+   flutter build apk --release --dart-define-from-file=.env
+   ```
+   Output APK: `build/app/outputs/flutter-apk/app-release.apk`.
+
+4. **Jalankan pengujian:**
+   ```bash
+   flutter test
+   ```

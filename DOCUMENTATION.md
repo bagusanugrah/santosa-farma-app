@@ -64,7 +64,7 @@ apotek-santosa-farma/
 │   ├── test/
 │   │   ├── widget_test.dart                      # Smoke test dasar aplikasi
 │   │   ├── backup_validation_test.dart           # Unit test validasi payload backup JSON/ZIP
-│   │   └── responsive_layout_test.dart           # Widget test layout HP sempit, landscape, & tablet
+│   │   └── responsive_layout_test.dart           # Widget test layout HP/tablet & konfirmasi invoice serah terima
 │   └── lib/
 │       ├── main.dart                             # Entry point, ErrorWidget fallback, Auth/Provider tree isolation
 │       ├── config/
@@ -107,6 +107,7 @@ apotek-santosa-farma/
 │           └── receipt_dialog.dart               # Pratinjau struk digital + Simpan PDF / Preview roll80 / Bagikan
 │
 └── web-supabase/                                 # Portal Web Pelanggan (Next.js 14)
+    ├── .env.example                              # Template konfigurasi Supabase, JWT, & fallback gateway
     ├── package.json
     ├── tailwind.config.js                        # Konfigurasi warna brand Santosa Farma
     └── src/
@@ -115,11 +116,11 @@ apotek-santosa-farma/
         │   ├── CartContext.tsx                   # Keranjang belanja web (persistensi lokal)
         │   └── StoreStatusContext.tsx            # Status toko, alamat/telepon dinamis & Midtrans realtime
         ├── lib/
-        │   ├── supabase.ts                       # Client `supabase` (anon) & `supabaseAdmin` (service role + noStoreFetch)
+        │   ├── supabase.ts                       # Client `supabase` (anon) & `supabaseAdmin` (secret/service role + noStoreFetch)
         │   ├── server-auth.ts                    # JWT login & registration_token, bcryptjs, normalisasi HP 62/0/+62
         │   ├── settings.ts                       # Reader integrasi dari `store_settings` + cache 1 menit + fallback env
         │   ├── notifications.ts                  # Pengirim OTP WhatsApp (Fonnte) & Email (Nodemailer SMTP)
-        │   ├── midtrans.ts                       # Loader dinamis script Midtrans Snap (Sandbox/Production)
+        │   ├── midtrans.ts                       # Loader dinamis script Midtrans Snap (`loadSnapScript` & `waitForSnapPayReady`)
         │   ├── midtrans-cleanup.ts               # Helper cek status Midtrans, origin Snap dinamis, & hapus order expired
         │   └── api.ts                            # Helper fetch produk, status/profil toko, tipe data, format URL gambar
         ├── components/
@@ -138,7 +139,7 @@ apotek-santosa-farma/
             ├── forgot-password/page.tsx          # Permintaan reset password via OTP
             ├── reset-password/page.tsx           # Set password baru menggunakan token reset
             ├── profile/page.tsx                  # Profil pelanggan, tambah/ubah kontak (OTP), ganti password
-            ├── checkout/page.tsx                 # Checkout (Bayar di Apotek vs Midtrans Snap)
+            ├── checkout/page.tsx                 # Checkout (Bayar di Apotek vs Midtrans Snap + guard & DOM stabilization)
             ├── orders/page.tsx                   # Daftar pesanan saya (live query) + tombol Bayar Sekarang + info VA
             ├── orders/[invoice]/page.tsx         # Detail pesanan per invoice + QR Code + verifikasi/batal
             └── api/                              # Endpoint backend Next.js (lihat Bagian 6)
@@ -245,6 +246,8 @@ Seluruh skema, migrasi kolom integrasi, kebijakan RLS Storage, Realtime, dan see
 - **Tab Filter & Pencarian (`WebOrdersScreen`):**
   - 4 Tab: `Semua`, `Belum Dibayar` (`pending`), `Siap Diambil` (`paid`), `Sudah Selesai` (`diambil` / `selesai`).
   - Search bar mendukung pencarian berdasarkan nomor invoice, nama pelanggan, nomor HP pelanggan (normalisasi digit), maupun nama obat di dalam pesanan; di tablet (`>= 680dp`), search bar, tombol Scan QR, dan Refresh sejajar dalam satu baris (`maxWidth: 860`).
+  - Header kartu pesanan menggunakan `Wrap` tanpa pemotongan elipsis agar **nomor invoice penuh** selalu terbaca jelas oleh kasir.
+  - Tombol **Serah Terima Obat** pada pesanan `paid` memunculkan dialog **`_ConfirmPickupDialog`** yang mewajibkan kasir **mengetik ulang nomor invoice lengkap (tidak *case-sensitive*)** sebelum tombol **Ya, Serahkan Obat** aktif dan memanggil `verifyPickup`, guna mencegah salah tekan sebelum pelanggan benar-benar datang.
   - Tombol kontak WhatsApp pelanggan langsung (`url_launcher`) & tombol hapus/batalkan pesanan permanen.
 - **Scan QR & Input Manual (`QrScannerScreen`):**
   - Menggunakan kamera `mobile_scanner ^7.5.0` (kompatibel Android SDK 36 / Java 17 / Flutter 3.50, dengan kontrol *torch*/flash & `errorBuilder` + tombol *Coba Lagi*) atau input manual token QR / nomor invoice (`INV-...`).
@@ -315,7 +318,7 @@ Seluruh skema, migrasi kolom integrasi, kebijakan RLS Storage, Realtime, dan see
   - Memverifikasi `store_settings.is_open` dan `online_orders_enabled` di server, serta memeriksa stok aktual produk.
   - Dua metode pembayaran:
     1. **Bayar di Apotek (`pharmacy`):** membuat transaksi `status: 'pending'` + `qr_token` unik, langsung memunculkan **`QrPickupModal`** untuk ditunjukkan ke kasir. *(Stok belum dipotong sampai kasir memprosesnya di `ProcessWebOrderDialog`).*
-    2. **Bayar Online via Midtrans Snap (`midtrans`):** aktif hanya jika `midtrans_client_key` dan `midtrans_server_key` valid. Membuat Snap Token di server (lengkap dengan `callbacks` dinamis dari `getRequestOrigin`), memuat `snap.js` (Sandbox/Production sesuai `midtrans_is_production`), dan membuka popup pembayaran Midtrans.
+    2. **Bayar Online via Midtrans Snap (`midtrans`):** aktif hanya jika `midtrans_client_key` dan `midtrans_server_key` valid. Membuat Snap Token di server (lengkap dengan `callbacks` dinamis dari `getRequestOrigin`), mem-preload script melalui `loadSnapScript` + `waitForSnapPayReady` (polling kesiapan `window.snap.pay` beserta jeda stabilisasi JS runtime dan pembersihan tag script bila URL/key berubah atau gagal), melindungi submit ganda via `isSubmittingRef`/`createdTransactionRef` + pembersihan keranjang saat `pagehide`, serta menjaga DOM checkout tetap stabil hingga callback Snap (`onSuccess`/`onPending`/`onError`/`onClose`) sebelum mengarahkan ke `/orders/[invoice]` (`goToOrderDetail`).
 - **Manajemen Pesanan Pelanggan (`/orders` & `/orders/[invoice]`, `midtrans-cleanup.ts`):**
   - Menggunakan `noStoreFetch` / `force-no-store` dan query langsung Supabase agar pesanan `pending` (QRIS / Bayar di Kasir) maupun lunas tampil realtime tanpa cache Next.js.
   - Pesanan Midtrans `pending` **tidak dihapus** sebelum Midtrans benar-benar melaporkan status `expire`, `cancel`, atau `deny` (`deletePendingTransaction` pada `midtrans-cleanup.ts`).
@@ -373,12 +376,12 @@ Output APK berada di: `android/build/app/outputs/flutter-apk/app-release.apk`.
 
 ### 7.2 Portal Web (`web-supabase/`)
 
-Buat `web-supabase/.env.local`:
+Salin `web-supabase/.env.example` menjadi `web-supabase/.env.local`:
 
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
-SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+SUPABASE_SECRET_KEY=your-supabase-secret-or-service-role-key
 JWT_SECRET=your-secret-key
 
 # Opsional fallback jika belum diisi di menu Pengaturan Integrasi aplikasi Android (store_settings id=1):
@@ -393,6 +396,8 @@ MAIL_USERNAME=
 MAIL_PASSWORD=
 MAIL_FROM_NAME="Apotek Santosa Farma"
 ```
+
+*(Catatan: `src/lib/supabase.ts` membaca `SUPABASE_SECRET_KEY` dengan fallback ke `SUPABASE_SERVICE_ROLE_KEY`.)*
 
 Perintah menjalankan & build web:
 
@@ -427,4 +432,4 @@ Jika Anda adalah AI coding assistant yang melanjutkan proyek ini, perhatikan atu
    - **Jangan** mengganti verifikasi sesi web (`AuthContext`) menjadi timer polling berkala agar tidak membebani kuota serverless Vercel; andalkan cek saat init/focus/visibility dan event Supabase Realtime `customers`/`store_settings`.
    - **Jangan** menonaktifkan langkah wajib backup ZIP pengaman sebelum `factoryReset` maupun mengubah urutan FK pada `restoreBackupData`.
 6. **Kredensial Tidak Boleh Bocor:**
-   - Jangan pernah menuliskan API key, Service Role Key, atau kredensial Supabase aktif secara langsung (*hardcode*) di dalam kode Dart/TypeScript maupun file `.md` yang di-commit ke Git.
+   - Jangan pernah menuliskan API key, Service Role Key, email SMTP pribadi, contoh token gateway aktif, atau URL/kunci Supabase aktif secara langsung (*hardcode*) di dalam kode Dart/TypeScript maupun file `.md` yang di-commit ke Git (`StoreSetting`, `SettingsScreen`, `api.ts`, `settings.ts`, dan `supabase.ts` sudah dibersihkan dari nilai fallback nyata; `supabase.ts` hanya memakai string placeholder agar build aman saat env belum terisi).

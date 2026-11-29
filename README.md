@@ -31,6 +31,7 @@ apotek-santosa-farma/
 │   │   ├── components/                         # Header, Footer, MobileBottomNav, ProductCard, CartDrawer, OtpModal, QrPickupModal
 │   │   ├── context/                            # AuthContext, CartContext, StoreStatusContext
 │   │   └── lib/                                # Supabase client/admin, JWT auth, settings, notifications, midtrans-cleanup, Midtrans Snap
+│   ├── .env.example                            # Template environment Next.js, JWT, & fallback gateway
 │   ├── tailwind.config.js                      # Tailwind theme resmi Santosa Farma
 │   └── package.json
 │
@@ -68,7 +69,7 @@ apotek-santosa-farma/
   - Memantau seluruh transaksi kanal `toko` secara realtime (zona waktu lokal perangkat) dengan filter rentang waktu, filter metode bayar (Tunai / QRIS), pencarian invoice/obat, ringkasan omzet, dan cetak ulang struk.
 - **Pesanan Web Pelanggan & Scan QR (`WebOrdersScreen`, `QrScannerScreen`, `ProcessWebOrderDialog`)**:
   - **Notifikasi Realtime**: memutar bunyi lonceng (*chime*) seketika saat ada pesanan online masuk melalui Supabase Realtime.
-  - **Filter & Pencarian Lengkap**: tab status (`Semua`, `Belum Dibayar`, `Siap Diambil`, `Sudah Selesai`) beserta pencarian berdasarkan nomor invoice, nama pelanggan, nomor HP, atau nama obat, plus tombol chat WhatsApp dan pembatalan permanen pesanan.
+  - **Filter, Pencarian, & Konfirmasi Serah Terima Lengkap**: tab status (`Semua`, `Belum Dibayar`, `Siap Diambil`, `Sudah Selesai`), tampilan nomor invoice utuh tanpa terpotong, pencarian berdasarkan nomor invoice, nama pelanggan, nomor HP, atau nama obat, tombol chat WhatsApp, pembatalan permanen pesanan, serta **konfirmasi ketik ulang nomor invoice lengkap (tidak *case-sensitive*)** sebelum tombol **Serah Terima Obat** dapat diproses agar terhindar dari salah pencet.
   - **Edit & Proses Pesanan "Bayar di Apotek" (`ProcessWebOrderDialog`)**: kasir dapat mengubah qty (*stepper*), menghapus item yang kosong, atau menambah obat baru khusus untuk pesanan metode **Bayar di Apotek** sebelum menerima pembayaran (Tunai/QRIS) dan memotong stok aktual; pesanan Midtrans pending diarahkan ke **Cek Status Midtrans**.
   - **Scan QR Kamera & Input Manual (`QrScannerScreen`)**: scanner terintegrasi (`mobile_scanner ^7.5.0`) dengan kontrol senter (*torch*), penanganan error kamera + tombol *Coba Lagi*, dan input manual nomor invoice/token QR.
 - **Struk Digital & PDF Thermal 80mm (`ReceiptDialog`, `PrinterService`)**:
@@ -94,7 +95,7 @@ apotek-santosa-farma/
   - Login (No HP atau Email), tambah/ubah kontak di halaman `/profile` (wajib OTP ulang), serta lupa/reset password via **WhatsApp (Fonnte)** atau **Email (SMTP)**.
 - **Opsi Pembayaran Fleksibel (`/checkout`)**:
   - **Bayar di Apotek (Kasir)**: buat pesanan langsung tanpa gateway online dan bayar di kasir (Tunai / QRIS).
-  - **Bayar Online (Midtrans Snap)**: pembayaran via QRIS, e-wallet, atau Virtual Account Bank (otomatis aktif jika kredensial Midtrans terkonfigurasi di `store_settings`, lengkap dengan `callbacks` asal domain dinamis).
+  - **Bayar Online (Midtrans Snap)**: pembayaran via QRIS, e-wallet, atau Virtual Account Bank (otomatis aktif jika kredensial Midtrans terkonfigurasi di `store_settings`, lengkap dengan `callbacks` asal domain dinamis, verifikasi kesiapan `window.snap.pay`, proteksi anti *double-submit*, serta stabilisasi DOM saat popup terbuka).
 - **Halaman Pesanan Saya (`/orders` & `/orders/[invoice]`)**:
   - Query data live tanpa cache server (`force-no-store`), sinkronisasi realtime, tab filter status, tombol **Bayar Sekarang**, persistensi instruksi & salin nomor **Virtual Account (VA)**, verifikasi & pembersihan otomatis order Midtrans kadaluarsa (`midtrans-cleanup.ts`), serta opsi batalkan pesanan.
 - **QR Code & Slip Pengambilan Cetak (`QrPickupModal`)**:
@@ -120,10 +121,14 @@ apotek-santosa-farma/
    ```
 
 2. **File Environment (`.env.local`)**:
+   Salin `web-supabase/.env.example` menjadi `web-supabase/.env.local` (jangan pernah menuliskan URL/kunci aktif langsung di kode):
+   ```bash
+   cp .env.example .env.local
+   ```
    ```env
    NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
    NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-key
-   SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+   SUPABASE_SECRET_KEY=your-supabase-secret-or-service-role-key
    JWT_SECRET=your-random-jwt-secret
 
    # Opsional fallback (pengaturan utama dibaca dari tabel store_settings via app Android Admin)
@@ -138,6 +143,7 @@ apotek-santosa-farma/
    MAIL_PASSWORD=
    MAIL_FROM_NAME="Apotek Santosa Farma"
    ```
+   *(Server juga mendukung nama variabel `SUPABASE_SERVICE_ROLE_KEY` sebagai fallback dari `SUPABASE_SECRET_KEY`.)*
 
 3. **Jalankan Development Server**:
    ```bash
