@@ -10,6 +10,7 @@ import 'package:apotek_santosa_farma_pos/providers/auth_provider.dart';
 import 'package:apotek_santosa_farma_pos/providers/store_provider.dart';
 import 'package:apotek_santosa_farma_pos/providers/web_orders_provider.dart';
 import 'package:apotek_santosa_farma_pos/screens/login_screen.dart';
+import 'package:apotek_santosa_farma_pos/screens/web_orders_screen.dart';
 import 'package:apotek_santosa_farma_pos/widgets/adaptive_scaffold.dart';
 import 'package:apotek_santosa_farma_pos/widgets/product_card.dart';
 import 'package:apotek_santosa_farma_pos/widgets/quick_cash_buttons.dart';
@@ -38,6 +39,12 @@ class _FakeAuthProvider extends ChangeNotifier implements AuthProvider {
 }
 
 class _FakeWebOrdersProvider extends ChangeNotifier implements WebOrdersProvider {
+  String? verifiedInvoice;
+
+  _FakeWebOrdersProvider([this._orders = const []]);
+
+  final List<TransactionModel> _orders;
+
   @override
   bool get isLoading => false;
 
@@ -45,7 +52,7 @@ class _FakeWebOrdersProvider extends ChangeNotifier implements WebOrdersProvider
   int get newOrdersCount => 0;
 
   @override
-  List<TransactionModel> get orders => const [];
+  List<TransactionModel> get orders => _orders;
 
   @override
   int get pendingPickupCount => 2;
@@ -57,7 +64,10 @@ class _FakeWebOrdersProvider extends ChangeNotifier implements WebOrdersProvider
   Future<void> loadOrders() async {}
 
   @override
-  Future<TransactionModel?> verifyPickup(String codeOrInvoice) async => null;
+  Future<TransactionModel?> verifyPickup(String codeOrInvoice) async {
+    verifiedInvoice = codeOrInvoice;
+    return null;
+  }
 }
 
 class _FakeStoreProvider extends ChangeNotifier implements StoreProvider {
@@ -269,6 +279,76 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'LoginScreen error at $size');
     }
+
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  });
+
+  testWidgets('WebOrdersScreen requires full case-insensitive invoice confirmation before pickup', (tester) async {
+    tester.view.physicalSize = const Size(384, 854);
+    tester.view.devicePixelRatio = 1.0;
+
+    final paidOrder = TransactionModel(
+      id: 99,
+      invoiceNo: 'INV-20261129-9189',
+      total: 15000,
+      paymentMethod: 'qris',
+      status: 'paid',
+      channel: 'online',
+      customerName: 'Bagus',
+      createdAt: DateTime(2026, 11, 29, 16, 23),
+      items: [
+        TransactionItem(
+          id: 1,
+          transactionId: 99,
+          productId: 1,
+          productName: 'Tolak Angin',
+          qty: 1,
+          price: 15000,
+          subtotal: 15000,
+        ),
+      ],
+    );
+
+    final fakeProvider = _FakeWebOrdersProvider([paidOrder]);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<WebOrdersProvider>.value(
+        value: fakeProvider,
+        child: const MaterialApp(
+          home: Scaffold(
+            body: WebOrdersScreen(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Full invoice number should be visible without truncation
+    expect(find.text('INV-20261129-9189'), findsOneWidget);
+
+    await tester.tap(find.text('Serah Terima Obat'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Konfirmasi Serah Terima Obat'), findsOneWidget);
+
+    // Partial/wrong invoice keeps button disabled
+    await tester.enterText(find.byType(TextField).last, 'INV-20261129');
+    await tester.pumpAndSettle();
+    expect(find.text('Nomor invoice belum sesuai lengkap.'), findsOneWidget);
+
+    await tester.tap(find.text('Ya, Serahkan Obat'));
+    await tester.pumpAndSettle();
+    expect(fakeProvider.verifiedInvoice, isNull);
+
+    // Lowercase full invoice with surrounding whitespace should unlock and confirm
+    await tester.enterText(find.byType(TextField).last, '  inv-20261129-9189 ');
+    await tester.pumpAndSettle();
+    expect(find.text('Nomor invoice belum sesuai lengkap.'), findsNothing);
+
+    await tester.tap(find.text('Ya, Serahkan Obat'));
+    await tester.pumpAndSettle();
+    expect(fakeProvider.verifiedInvoice, 'INV-20261129-9189');
 
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);

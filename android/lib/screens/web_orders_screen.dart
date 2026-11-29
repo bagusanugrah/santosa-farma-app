@@ -69,6 +69,27 @@ class _WebOrdersScreenState extends State<WebOrdersScreen> with SingleTickerProv
     }
   }
 
+  Future<void> _confirmPickupOrder(
+    BuildContext context,
+    TransactionModel order,
+    WebOrdersProvider provider,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (_) => _ConfirmPickupDialog(invoiceNo: order.invoiceNo),
+    );
+
+    if (confirmed != true) return;
+
+    final updated = await provider.verifyPickup(order.invoiceNo);
+    if (updated != null && context.mounted) {
+      showDialog(
+        context: context,
+        builder: (_) => ReceiptDialog(transaction: updated),
+      );
+    }
+  }
+
   Future<void> _confirmDeleteOrder(BuildContext context, TransactionModel order, WebOrdersProvider provider) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -374,28 +395,26 @@ class _WebOrdersScreenState extends State<WebOrdersScreen> with SingleTickerProv
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
                                   // Order Header
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                  Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    spacing: 8,
+                                    runSpacing: 6,
                                     children: [
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              order.invoiceNo,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
-                                            ),
-                                            Text(
-                                              dateFormat.format(order.createdAt),
-                                              style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
-                                            ),
-                                          ],
-                                        ),
+                                      Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            order.invoiceNo,
+                                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 14),
+                                          ),
+                                          Text(
+                                            dateFormat.format(order.createdAt),
+                                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 8),
                                       _buildStatusBadge(order),
                                     ],
                                   ),
@@ -539,16 +558,7 @@ class _WebOrdersScreenState extends State<WebOrdersScreen> with SingleTickerProv
                                               icon: const Icon(Icons.handshake, size: 16),
                                               label: const Text('Serah Terima Obat'),
                                               style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0891B2)),
-                                              onPressed: () async {
-                                                final updated = await webOrdersProvider.verifyPickup(order.invoiceNo);
-                                                if (updated != null) {
-                                                  if (!context.mounted) return;
-                                                  showDialog(
-                                                    context: context,
-                                                    builder: (_) => ReceiptDialog(transaction: updated),
-                                                  );
-                                                }
-                                              },
+                                              onPressed: () => _confirmPickupOrder(context, order, webOrdersProvider),
                                             ),
                                           if (order.status == 'diambil' || order.status == 'selesai')
                                             OutlinedButton.icon(
@@ -576,6 +586,157 @@ class _WebOrdersScreenState extends State<WebOrdersScreen> with SingleTickerProv
                     );
                   }),
                 ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ConfirmPickupDialog extends StatefulWidget {
+  final String invoiceNo;
+
+  const _ConfirmPickupDialog({required this.invoiceNo});
+
+  @override
+  State<_ConfirmPickupDialog> createState() => _ConfirmPickupDialogState();
+}
+
+class _ConfirmPickupDialogState extends State<_ConfirmPickupDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  String get _expectedInvoice => widget.invoiceNo.trim();
+
+  bool get _isMatched =>
+      _controller.text.trim().toLowerCase() == _expectedInvoice.toLowerCase();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasTyped = _controller.text.trim().isNotEmpty;
+    final matched = _isMatched;
+
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      title: const Row(
+        children: [
+          Icon(Icons.handshake_outlined, color: Color(0xFF0E7490)),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Konfirmasi Serah Terima Obat',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w900),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Pastikan pelanggan sudah berada di apotek dan seluruh obat sesuai sebelum menyerahkan pesanan.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF475569), height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Nomor Invoice Pesanan:',
+                        style: TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _expectedInvoice,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                          color: Color(0xFF0F172A),
+                          letterSpacing: 0.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Ketik ulang nomor invoice di atas secara lengkap (tidak case sensitive):',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF334155)),
+                ),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _controller,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    hintText: _expectedInvoice,
+                    hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: BorderSide(
+                        color: matched ? const Color(0xFF16A34A) : const Color(0xFF0891B2),
+                        width: 1.5,
+                      ),
+                    ),
+                    suffixIcon: hasTyped
+                        ? Icon(
+                            matched ? Icons.check_circle : Icons.error_outline,
+                            color: matched ? const Color(0xFF16A34A) : Colors.amber[700],
+                            size: 18,
+                          )
+                        : null,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) {
+                    if (_isMatched) {
+                      Navigator.pop(context, true);
+                    }
+                  },
+                ),
+                if (hasTyped && !matched) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Nomor invoice belum sesuai lengkap.',
+                    style: TextStyle(fontSize: 11, color: Color(0xFFB45309), fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Batal'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+            backgroundColor: const Color(0xFF0891B2),
+          ),
+          icon: const Icon(Icons.check, size: 16),
+          label: const Text('Ya, Serahkan Obat'),
+          onPressed: matched ? () => Navigator.pop(context, true) : null,
         ),
       ],
     );
