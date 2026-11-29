@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
 import { useStoreStatus } from '@/context/StoreStatusContext';
 import { API_BASE_URL, fetchStoreStatus, getProductImageUrl } from '@/lib/api';
+import { loadSnapScript } from '@/lib/midtrans';
 import QrPickupModal from '@/components/QrPickupModal';
 import { ShoppingBag, CreditCard, ShieldCheck, CheckCircle2, ArrowRight, AlertCircle, Sparkles, Store } from 'lucide-react';
 
@@ -33,38 +34,17 @@ export default function CheckoutPage() {
   const [error, setError] = useState('');
   const [createdTrx, setCreatedTrx] = useState<any>(null);
   const [showQrModal, setShowQrModal] = useState(false);
+  const isSubmittingRef = useRef(false);
   const onlineOrdersDisabled = !statusLoading && (!isOpen || !onlineOrdersEnabled);
 
-  // Dynamically load Midtrans Snap Script (Sandbox or Production from Supabase store_settings)
+  // Preload Midtrans Snap Script via shared loader (kept mounted across page navigation)
   useEffect(() => {
-    if (statusLoading) return;
-    const snapScriptUrl = midtransIsProduction
-      ? 'https://app.midtrans.com/snap/snap.js'
-      : 'https://app.sandbox.midtrans.com/snap/snap.js';
-    const clientKey =
-      midtransClientKey || process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY || '';
-
-    const scriptId = 'midtrans-snap-script';
-    const existing = document.getElementById(scriptId);
-    if (existing) {
-      existing.remove();
-    }
-
-    const script = document.createElement('script');
-    script.id = scriptId;
-    script.src = snapScriptUrl;
-    if (clientKey) {
-      script.setAttribute('data-client-key', clientKey);
-    }
-    script.async = true;
-    document.body.appendChild(script);
-
-    return () => {
-      if (script.parentNode) {
-        script.parentNode.removeChild(script);
-      }
-    };
-  }, [statusLoading, midtransClientKey, midtransIsProduction]);
+    if (statusLoading || !hasMidtrans) return;
+    const clientKey = midtransClientKey || process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY || '';
+    loadSnapScript(clientKey, midtransIsProduction).catch((err) => {
+      console.error('Failed to preload Midtrans Snap script:', err);
+    });
+  }, [statusLoading, hasMidtrans, midtransClientKey, midtransIsProduction]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -123,22 +103,32 @@ export default function CheckoutPage() {
     );
   }
 
-  const handlePayNow = async () => {
-    // Check if store is open & online orders enabled
-    const storeStatus = await fetchStoreStatus();
-    if (!storeStatus.is_open) {
-      setError('Mohon maaf, Apotek Santosa Farma saat ini sedang tutup. Pemesanan tidak dapat diproses.');
-      return;
-    }
-    if (!storeStatus.online_orders_enabled) {
-      setError('Mohon maaf, fitur pemesanan obat online sedang dinonaktifkan oleh kasir. Pembelian hanya dilayani langsung di apotek.');
-      return;
-    }
+  const goToOrderDetail = (invoiceNo: string) => {
+    router.replace(`/orders/${encodeURIComponent(invoiceNo)}`);
+  };
 
+  const handlePayNow = async () => {
+    if (isSubmittingRef.current || loading || createdTrx) return;
+    isSubmittingRef.current = true;
     setLoading(true);
     setError('');
 
     try {
+      // Check if store is open & online orders enabled
+      const storeStatus = await fetchStoreStatus();
+      if (!storeStatus.is_open) {
+        setError('Mohon maaf, Apotek Santosa Farma saat ini sedang tutup. Pemesanan tidak dapat diproses.');
+        isSubmittingRef.current = false;
+        setLoading(false);
+        return;
+      }
+      if (!storeStatus.online_orders_enabled) {
+        setError('Mohon maaf, fitur pemesanan obat online sedang dinonaktifkan oleh kasir apotek. Pembelian hanya dilayani langsung di apotek.');
+        isSubmittingRef.current = false;
+        setLoading(false);
+        return;
+      }
+
       const selectedMethod = hasMidtrans ? paymentMethod : 'pharmacy';
       const payload = {
         items: items.map((i) => ({
@@ -166,59 +156,96 @@ export default function CheckoutPage() {
       const transaction = json.data.transaction;
       const snapToken = json.data.snap_token;
       setCreatedTrx(transaction);
+      clearCart();
 
       // If customer chose Bayar di Apotek, immediately show the QR code modal
       if (selectedMethod === 'pharmacy' || !snapToken) {
-        clearCart();
+        isSubmittingRef.current = false;
+        setLoading(false);
         setShowQrModal(true);
         return;
       }
 
-      // Trigger Midtrans Snap or Mock Simulator
-      if (window.snap && snapToken && !snapToken.startsWith('mock-')) {
-        window.snap.pay(snapToken, {
-          onSuccess: async function () {
-            try {
-              await fetch(`${API_BASE_URL}/transactions/verify-payment`, {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  Accept: 'application/json',
-                  Authorization: `Bearer ${token}`,
-                },
-                body: JSON.stringify({ invoice_no: transaction.invoice_no }),
-              });
-            } catch (e) {
-              console.error('Verify payment sync error:', e);
-            }
-            clearCart();
-            router.push('/orders');
-          },
-          onPending: function () {
-            clearCart();
-            router.push('/orders');
-          },
-          onError: function () {
-            setError('Pembayaran gagal atau dibatalkan.');
-          },
-          onClose: function () {
-            clearCart();
-            router.push('/orders');
-          },
-        });
-      } else {
-        // Mock Sandbox Payment Simulator
-        setTimeout(() => {
-          clearCart();
-          setShowQrModal(true);
-        }, 1000);
+      const clientKey =
+        storeStatus.midtrans_client_key ||
+        midtransClientKey ||
+        process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY ||
+        '';
+      const isProd = Boolean(
+        storeStatus.midtrans_is_production ?? midtransIsProduction
+      );
+
+      let snapInstance: any = null;
+      try {
+        snapInstance = await loadSnapScript(clientKey, isProd);
+      } catch (snapLoadErr) {
+        console.error('Failed to load Midtrans Snap script at checkout:', snapLoadErr);
       }
+
+      // If Snap script failed to load on slow mobile network, redirect cleanly to the order page
+      if (!snapInstance || snapToken.startsWith('mock-')) {
+        goToOrderDetail(transaction.invoice_no);
+        return;
+      }
+
+      snapInstance.pay(snapToken, {
+        onSuccess: async function () {
+          try {
+            await fetch(`${API_BASE_URL}/transactions/verify-payment`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                Authorization: `Bearer ${token}`,
+              },
+              body: JSON.stringify({ invoice_no: transaction.invoice_no }),
+            });
+          } catch (e) {
+            console.error('Verify payment sync error:', e);
+          }
+          goToOrderDetail(transaction.invoice_no);
+        },
+        onPending: function () {
+          goToOrderDetail(transaction.invoice_no);
+        },
+        onError: function () {
+          goToOrderDetail(transaction.invoice_no);
+        },
+        onClose: function () {
+          goToOrderDetail(transaction.invoice_no);
+        },
+      });
     } catch (err: any) {
-      setError(err.message);
-    } finally {
+      setError(err.message || 'Gagal memproses checkout.');
+      isSubmittingRef.current = false;
       setLoading(false);
     }
   };
+
+  if (createdTrx && !showQrModal && createdTrx.payment_method !== 'pharmacy') {
+    return (
+      <div className="max-w-md mx-auto py-12 sm:py-16 px-4 text-center animate-fade-in">
+        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-brand-50 text-brand-600 flex items-center justify-center mx-auto">
+            <CreditCard className="w-6 h-6" />
+          </div>
+          <div>
+            <h3 className="text-lg font-extrabold text-slate-900">Pesanan {createdTrx.invoice_no} Dibuat</h3>
+            <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+              Silakan selesaikan pembayaran di popup Midtrans atau lanjutkan ke halaman detail pesanan Anda.
+            </p>
+          </div>
+          <button
+            onClick={() => goToOrderDetail(createdTrx.invoice_no)}
+            className="w-full py-3 px-4 bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center justify-center space-x-2"
+          >
+            <span>Lihat Detail & Pembayaran Pesanan</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-4xl mx-auto space-y-4 sm:space-y-6">
