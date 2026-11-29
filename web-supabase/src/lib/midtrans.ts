@@ -1,3 +1,25 @@
+function waitForSnapPayReady(timeoutMs = 4000): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+
+    const check = () => {
+      const snap = (window as any).snap;
+      if (snap && typeof snap.pay === 'function') {
+        // Give mobile JS runtime one short settle tick before calling snap.pay()
+        setTimeout(() => resolve((window as any).snap), 120);
+        return;
+      }
+      if (Date.now() - start >= timeoutMs) {
+        reject(new Error('Midtrans Snap script loaded but window.snap.pay is unavailable.'));
+        return;
+      }
+      setTimeout(check, 50);
+    };
+
+    check();
+  });
+}
+
 export function loadSnapScript(clientKey: string, isProduction: boolean): Promise<any> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') return resolve(null);
@@ -12,10 +34,16 @@ export function loadSnapScript(clientKey: string, isProduction: boolean): Promis
       const sameEnv = existing.src === snapScriptUrl;
       const sameKey = !clientKey || existing.getAttribute('data-client-key') === clientKey;
       if (sameEnv && sameKey) {
-        if ((window as any).snap) {
+        if ((window as any).snap && typeof (window as any).snap.pay === 'function') {
           return resolve((window as any).snap);
         }
-        existing.addEventListener('load', () => resolve((window as any).snap), { once: true });
+        existing.addEventListener(
+          'load',
+          () => {
+            waitForSnapPayReady().then(resolve).catch(reject);
+          },
+          { once: true }
+        );
         existing.addEventListener('error', (e) => reject(e), { once: true });
         return;
       }
@@ -34,7 +62,9 @@ export function loadSnapScript(clientKey: string, isProduction: boolean): Promis
       script.setAttribute('data-client-key', clientKey);
     }
     script.async = true;
-    script.onload = () => resolve((window as any).snap);
+    script.onload = () => {
+      waitForSnapPayReady().then(resolve).catch(reject);
+    };
     script.onerror = (e) => {
       script.remove();
       reject(e);

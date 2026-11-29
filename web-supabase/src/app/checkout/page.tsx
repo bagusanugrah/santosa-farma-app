@@ -31,10 +31,12 @@ export default function CheckoutPage() {
 
   const [paymentMethod, setPaymentMethod] = useState<'pharmacy' | 'midtrans'>('pharmacy');
   const [loading, setLoading] = useState(false);
+  const [loadingText, setLoadingText] = useState('Menyiapkan Pesanan...');
   const [error, setError] = useState('');
   const [createdTrx, setCreatedTrx] = useState<any>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const isSubmittingRef = useRef(false);
+  const createdTransactionRef = useRef<any>(null);
   const onlineOrdersDisabled = !statusLoading && (!isOpen || !onlineOrdersEnabled);
 
   // Preload Midtrans Snap Script via shared loader (kept mounted across page navigation)
@@ -45,6 +47,19 @@ export default function CheckoutPage() {
       console.error('Failed to preload Midtrans Snap script:', err);
     });
   }, [statusLoading, hasMidtrans, midtransClientKey, midtransIsProduction]);
+
+  // If user leaves/closes tab after Midtrans order was created, ensure cart is cleared
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (createdTransactionRef.current && createdTransactionRef.current.payment_method !== 'pharmacy') {
+        clearCart();
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [clearCart]);
 
   useEffect(() => {
     if (authLoading) return;
@@ -103,18 +118,21 @@ export default function CheckoutPage() {
     );
   }
 
-  const goToOrderDetail = (invoiceNo: string) => {
-    router.replace(`/orders/${encodeURIComponent(invoiceNo)}`);
+  const goToOrderDetail = (transaction: any) => {
+    clearCart();
+    setCreatedTrx(transaction);
+    router.replace(`/orders/${encodeURIComponent(transaction.invoice_no)}`);
   };
 
   const handlePayNow = async () => {
-    if (isSubmittingRef.current || loading || createdTrx) return;
+    if (isSubmittingRef.current || loading || createdTrx || createdTransactionRef.current) return;
     isSubmittingRef.current = true;
     setLoading(true);
+    setLoadingText('Memeriksa Status Apotek...');
     setError('');
 
     try {
-      // Check if store is open & online orders enabled
+      // 1. Check if store is open & online orders enabled
       const storeStatus = await fetchStoreStatus();
       if (!storeStatus.is_open) {
         setError('Mohon maaf, Apotek Santosa Farma saat ini sedang tutup. Pemesanan tidak dapat diproses.');
@@ -130,6 +148,27 @@ export default function CheckoutPage() {
       }
 
       const selectedMethod = hasMidtrans ? paymentMethod : 'pharmacy';
+      const clientKey =
+        storeStatus.midtrans_client_key ||
+        midtransClientKey ||
+        process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY ||
+        '';
+      const isProd = Boolean(
+        storeStatus.midtrans_is_production ?? midtransIsProduction
+      );
+
+      // 2. For Midtrans: wait until snap.js & window.snap.pay are 100% loaded BEFORE creating order
+      let snapInstance: any = null;
+      if (selectedMethod === 'midtrans') {
+        setLoadingText('Menunggu Modul Midtrans...');
+        try {
+          snapInstance = await loadSnapScript(clientKey, isProd);
+        } catch (snapLoadErr) {
+          console.error('Failed to load Midtrans Snap script before checkout:', snapLoadErr);
+        }
+      }
+
+      setLoadingText('Membuat Pesanan...');
       const payload = {
         items: items.map((i) => ({
           product_id: i.product.id,
@@ -155,41 +194,40 @@ export default function CheckoutPage() {
 
       const transaction = json.data.transaction;
       const snapToken = json.data.snap_token;
-      setCreatedTrx(transaction);
-      clearCart();
+      createdTransactionRef.current = transaction;
 
       // If customer chose Bayar di Apotek, immediately show the QR code modal
       if (selectedMethod === 'pharmacy' || !snapToken) {
+        clearCart();
+        setCreatedTrx(transaction);
         isSubmittingRef.current = false;
         setLoading(false);
         setShowQrModal(true);
         return;
       }
 
-      const clientKey =
-        storeStatus.midtrans_client_key ||
-        midtransClientKey ||
-        process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY ||
-        '';
-      const isProd = Boolean(
-        storeStatus.midtrans_is_production ?? midtransIsProduction
-      );
-
-      let snapInstance: any = null;
-      try {
-        snapInstance = await loadSnapScript(clientKey, isProd);
-      } catch (snapLoadErr) {
-        console.error('Failed to load Midtrans Snap script at checkout:', snapLoadErr);
+      // Retry loadSnapScript once if it hadn't finished earlier
+      if (!snapInstance) {
+        setLoadingText('Menghubungkan Midtrans...');
+        try {
+          snapInstance = await loadSnapScript(clientKey, isProd);
+        } catch (_) {}
       }
 
       // If Snap script failed to load on slow mobile network, redirect cleanly to the order page
       if (!snapInstance || snapToken.startsWith('mock-')) {
-        goToOrderDetail(transaction.invoice_no);
+        goToOrderDetail(transaction);
         return;
       }
 
+      // Keep the underlying checkout DOM completely stable (no setCreatedTrx/clearCart re-render yet)
+      // while Midtrans mounts its mobile iframe and waits for payment method initialization.
+      setLoadingText('Membuka Pembayaran...');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
       snapInstance.pay(snapToken, {
         onSuccess: async function () {
+          setLoadingText('Mengonfirmasi Pembayaran...');
           try {
             await fetch(`${API_BASE_URL}/transactions/verify-payment`, {
               method: 'POST',
@@ -203,16 +241,16 @@ export default function CheckoutPage() {
           } catch (e) {
             console.error('Verify payment sync error:', e);
           }
-          goToOrderDetail(transaction.invoice_no);
+          goToOrderDetail(transaction);
         },
         onPending: function () {
-          goToOrderDetail(transaction.invoice_no);
+          goToOrderDetail(transaction);
         },
         onError: function () {
-          goToOrderDetail(transaction.invoice_no);
+          goToOrderDetail(transaction);
         },
         onClose: function () {
-          goToOrderDetail(transaction.invoice_no);
+          goToOrderDetail(transaction);
         },
       });
     } catch (err: any) {
@@ -232,11 +270,11 @@ export default function CheckoutPage() {
           <div>
             <h3 className="text-lg font-extrabold text-slate-900">Pesanan {createdTrx.invoice_no} Dibuat</h3>
             <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-              Silakan selesaikan pembayaran di popup Midtrans atau lanjutkan ke halaman detail pesanan Anda.
+              Mengarahkan Anda ke halaman detail pembayaran pesanan...
             </p>
           </div>
           <button
-            onClick={() => goToOrderDetail(createdTrx.invoice_no)}
+            onClick={() => goToOrderDetail(createdTrx)}
             className="w-full py-3 px-4 bg-brand-600 hover:bg-brand-700 text-white font-bold text-xs rounded-xl shadow-md transition flex items-center justify-center space-x-2"
           >
             <span>Lihat Detail & Pembayaran Pesanan</span>
@@ -460,7 +498,7 @@ export default function CheckoutPage() {
             >
               <span className="truncate">
                 {loading
-                  ? 'Menyiapkan Pesanan...'
+                  ? loadingText
                   : !isOpen
                   ? 'Apotek Sedang Tutup'
                   : !onlineOrdersEnabled
